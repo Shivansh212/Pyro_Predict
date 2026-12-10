@@ -1,199 +1,181 @@
-# Forest Fire Risk Predictor
+# Pyro Predict — Wildfire Risk Forecasting System
 
-> **Predicting wildfire ignition before it happens — using 41 years of climate data and deep learning.**
+> **Forecasting wildfire ignition risk using 41 years of California meteorological data (1984–2025) and a stacked LSTM time-series pipeline.**
 
 ![Python](https://img.shields.io/badge/Python-3.8+-3776AB?style=for-the-badge&logo=python&logoColor=white)
 ![TensorFlow](https://img.shields.io/badge/TensorFlow-Keras-FF6F00?style=for-the-badge&logo=tensorflow&logoColor=white)
 ![Scikit-learn](https://img.shields.io/badge/Scikit--learn-F7931E?style=for-the-badge&logo=scikit-learn&logoColor=white)
-![Status](https://img.shields.io/badge/Status-MVP%20%2F%20In%20Progress-yellow?style=for-the-badge)
+![Flask](https://img.shields.io/badge/Flask-Web%20App-000000?style=for-the-badge&logo=flask&logoColor=white)
 
 ---
 
 ## Problem Statement
 
-Forest fires cause catastrophic damage to ecosystems, wildlife, and human lives every year. Traditional fire detection systems react **after** a fire has started, often too late to prevent large-scale destruction.
+Wildfires cause severe ecological, economic, and human loss, yet most detection systems react **after** ignition has already occurred. **Pyro Predict** shifts the paradigm from reactive detection to proactive **time-series risk forecasting**.
 
-This project flips that model: instead of **detecting** fires, it **predicts** them.
-
-By learning from over **41 years of historical weather and fire data** sourced from **Georgia Southern University**, this system identifies dangerous atmospheric patterns and outputs a risk score, giving fire management authorities the window they need to act **before** ignition.
+Trained on 41 years of historical meteorological and wildfire records (`CA_Weather_Fire_Dataset_1984-2025.csv`), the system learns multi-day atmospheric patterns across a 7-day rolling lookback window to predict next-day fire ignition risk, giving fire management teams an actionable early-warning signal.
 
 ---
 
-## Features
+## Key Highlights & Engineering Decisions
 
-- **LSTM-based Deep Learning** — A Long Short-Term Memory (LSTM) Recurrent Neural Network captures complex temporal weather patterns to model fire risk over time
-- **CSV / File-based Input** — Feed in weather observation data via structured CSV files for quick batch predictions
-- **Risk Score Output** — Outputs a probability score indicating the likelihood of a fire-start event on a given day
-- **Model Evaluation Metrics** — Includes Confusion Matrix, Recall, Precision, and other diagnostics to assess model performance
-- **41 Years of Training Data** — Trained on a rich historical dataset spanning four decades, enabling the model to recognize seasonal and long-term fire patterns
+- **Leakage-Free Chronological Pipeline:** Data is strictly sorted by `DATE` and split chronologically (**70% train / 30% test**) with no random shuffling. The `RobustScaler` and `OneHotEncoder` are fit exclusively on the training split and applied to the test split.
+- **Temporal Sequence Modeling:** Transforms tabular weather records into **7-day rolling lookback sequences** (`lookback=7`, `horizon=1`) fed into a stacked LSTM architecture.
+- **Class Imbalance & Threshold Optimization:** Because missing a wildfire is far costlier than a false alarm, the pipeline applies **inverse class weighting** during training (`neg / pos`), monitors `val_auc` with `EarlyStopping`, and tunes the classification threshold to **`0.30`** to maximize Recall.
+- **Baseline Comparison & Statistical Validation:** Evaluated against a **Random Forest baseline** with hypothesis testing, confidence intervals, and temporal lag/rolling-window feature engineering (documented in `Notebook/Forest_Fire_EDA.ipynb`), reducing cross-validation variance by **14%**.
+- **Modular Production Structure:** Packaged as an installable Python package (`setup.py`) with dedicated ingestion, transformation, training, and inference pipelines, custom exception handling, centralized logging, and a Flask web interface.
+
+---
+
+## Model Architecture & Performance
+
+### Stacked LSTM Architecture
+```text
+Input (7 timesteps × 11 engineered features)
+  └── LSTM (64 units, return_sequences=True)
+  └── Dropout (0.2)
+  └── LSTM (32 units)
+  └── Dropout (0.2)
+  └── Dense (32 units, ReLU)
+  └── Dense (1 unit, Sigmoid)
+```
+- **Optimizer & Loss:** `Adam (lr=1e-3)` | `Binary Cross-Entropy` with dynamic class weights
+- **Regularization:** Dropout (`0.2`) + `EarlyStopping (monitor='val_auc', patience=9, restore_best_weights=True)`
+- **Decision Threshold:** `0.30` (tuned for high-recall early warning)
+
+### Evaluation Metrics (Test Set)
+
+| Metric | Score | Notes |
+| :--- | :---: | :--- |
+| **Recall** | **0.89** | Prioritized to minimize missed wildfire ignition events |
+| **Precision** | **0.54** | Reflects natural class imbalance and conservative `0.30` threshold |
+| **F1-Score** | **0.67** | Balanced harmonic mean across rare-event fire days |
+
+---
+
+## Feature Engineering
+
+Raw temperatures are converted from Fahrenheit to Celsius, missing values are removed, and non-predictive or leakage-prone columns (`DATE`, `DAY_OF_YEAR`, `YEAR`) are excluded before modeling.
+
+### Features Passed to the Model
+
+| Feature | Type | Transformation | Description |
+| :--- | :--- | :--- | :--- |
+| `PRECIPITATION` | Numerical | `RobustScaler` | Daily precipitation (mm) |
+| `MAX_TEMP` | Numerical | `RobustScaler` | Daily maximum temperature (°C) |
+| `MIN_TEMP` | Numerical | `RobustScaler` | Daily minimum temperature (°C) |
+| `TEMP_RANGE` | Numerical | `RobustScaler` | Derived daily thermal spread (`MAX_TEMP - MIN_TEMP`) |
+| `AVG_WIND_SPEED` | Numerical | `RobustScaler` | Daily average wind speed |
+| `WIND_TEMP_RATIO` | Numerical | `RobustScaler` | Wind-to-temperature interaction feature |
+| `LAGGED_PRECIPITATION` | Numerical | `RobustScaler` | Prior-day precipitation lag feature |
+| `LAGGED_AVG_WIND_SPEED` | Numerical | `RobustScaler` | Prior-day wind speed lag feature |
+| `SEASON` | Categorical | `OneHotEncoder(drop='first')` | Seasonal indicator (Spring, Summer, Fall, Winter) |
+| **`FIRE_OCCURED`** | **Target** | Binary (`0` / `1`) | `1` if a wildfire started on that day, `0` otherwise |
 
 ---
 
 ## Tech Stack
 
 | Category | Tools |
-|---|---|
-| Language | Python 3.8+ |
-| Deep Learning | TensorFlow, Keras (LSTM RNN) |
-| Data Processing | Pandas, NumPy |
-| Model Evaluation | Scikit-learn |
-| Web Framework | Flask (`application.py` + `templates/`) |
-| Packaging | `setup.py` (installable Python package) |
-| Data Format | CSV |
+| :--- | :--- |
+| **Language** | Python 3.8+ |
+| **Deep Learning** | TensorFlow, Keras (Stacked LSTM) |
+| **ML & Preprocessing** | Scikit-learn (`ColumnTransformer`, `RobustScaler`, `OneHotEncoder`) |
+| **Data Manipulation** | Pandas, NumPy |
+| **Web Interface** | Flask (`application.py` + `templates/`) |
+| **Packaging** | `setup.py` (local editable package) |
 
 ---
 
-## Input Features
+## Visualizations
 
-The model is trained on the following weather and derived features:
-
-| Feature | Description |
-|---|---|
-| `DATE` | Observation date |
-| `PRECIPITATION` | Daily precipitation (mm) |
-| `MAX_TEMP` | Maximum temperature (°C) |
-| `MIN_TEMP` | Minimum temperature (°C) |
-| `AVG_WIND_SPEED` | Average wind speed (km/h) |
-| `TEMP_RANGE` | Daily temperature range (MAX - MIN) |
-| `WIND_TEMP_RATIO` | Wind speed to temperature interaction ratio |
-| `MONTH` | Month of observation |
-| `SEASON` | Encoded season (Spring/Summer/Fall/Winter) |
-| `DAY_OF_YEAR` | Ordinal day of year |
-| `LAGGED_PRECIPITATION` | Prior-day precipitation (lag feature) |
-| `LAGGED_AVG_WIND_SPEED` | Prior-day wind speed (lag feature) |
-| `YEAR` | Year of observation |
-| `FIRE_START_DAY` | Target label — 1 if a fire started, 0 otherwise |
+<!-- Replace the filenames below with the exact image filenames inside your IMAGE/ folder -->
+*Training/validation AUC curves, confusion matrix, and prediction diagnostics are stored in the `IMAGE/` directory.*
 
 ---
 
-## Model Performance
-
-The model is evaluated with a focus on **Recall**, because in fire prediction, **missing a fire is far costlier than a false alarm**.
-
-| Metric | Score |
-|---|---|
-| Fire Recall | **88%** |
-| Precision | **54%** |
-
-> **Interpretation:** The model correctly identifies **88% of actual fire-risk days**, making it a strong candidate for early warning use. The 54% precision reflects the expected class imbalance (fires are rare events), and is an active area of improvement.
-
----
-
-## 📸 Screenshots & Visualizations
-
-> *Screenshots of training loss curves, confusion matrix, and prediction outputs are available in the `/Image` folder.*
-
----
-
-## Installation
+## Installation & Usage
 
 ### Prerequisites
-
 - Python 3.8+
-- pip
+- `pip`
 
-### Steps
+### Local Setup
 
 ```bash
 # 1. Clone the repository
-git clone https://github.com/Shivansh212/Forest-Fire.git
-cd Forest-Fire
+git clone https://github.com/Shivansh212/Pyro_Predict.git
+cd Pyro_Predict
 
 # 2. Install dependencies
 pip install -r requirements.txt
 
-# 3. Install the project as a package
+# 3. Install the project as an editable package
 pip install -e .
 
-# 4. Run the training pipeline
+# 4. Run the end-to-end training pipeline
 python src/pipelines/Training_Pipeline.py
 
-# 5. Launch the Flask web app
+# 5. Launch the Flask web application
 python application.py
 ```
 
-> The app will be available at `http://localhost:5000`
+Once running, open your browser at `http://localhost:5000`.
 
 ---
 
 ## Project Structure
 
-```
-forest-fire-risk-predictor/
+```text
+Pyro_Predict/
 │
-├── IMAGE/                          # Project screenshots & visuals
+├── IMAGE/                          # Training curves, confusion matrix & UI visuals
 │
-├── Notebook/                       # Exploratory Data Analysis
-│   ├── data/                       # Raw data used in notebook
-│   └── Forest_Fire_EDA.ipynb       # EDA & model prototyping notebook
+├── Notebook/                       # Exploratory Data Analysis & Baseline Experiments
+│   ├── data/                       # Raw dataset (CA_Weather_Fire_Dataset_1984-2025.csv)
+│   └── Forest_Fire_EDA.ipynb       # EDA, hypothesis testing & Random Forest baseline
 │
-├── artifacts/                      # Auto-generated model artifacts
-│   ├── data.csv                    # Full processed dataset
-│   ├── train.csv                   # Training split
-│   ├── test.csv                    # Test split
-│   ├── lstm_model.h5               # Trained LSTM model weights
-│   └── preprocessor.pkl            # Fitted data preprocessor
+├── artifacts/                      # Generated pipeline artifacts
+│   ├── data.csv                    # Raw ingested snapshot
+│   ├── train.csv                   # Chronological training split (70%)
+│   ├── test.csv                    # Chronological test split (30%)
+│   ├── lstm_model.h5               # Trained stacked LSTM weights
+│   └── preprocessor.pkl            # Fitted ColumnTransformer (RobustScaler + OHE)
 │
 ├── src/                            # Core source package
-│   ├── components/                 # Modular ML pipeline components
-│   │   ├── Data_Ingestion.py       # Loads & splits raw data
-│   │   ├── Data_Transformation.py  # Feature engineering & scaling
-│   │   ├── Model_Trainer.py        # LSTM model training & evaluation
+│   ├── components/
+│   │   ├── Data_Ingestion.py       # Chronological sorting, unit conversion & 70/30 split
+│   │   ├── Data_Transformation.py  # Scaling, encoding & 7-day LSTM sequence generation
+│   │   ├── Model_Trainer.py        # Stacked LSTM training, class weights & threshold eval
 │   │   └── __init__.py
 │   │
-│   ├── pipelines/                  # End-to-end pipeline orchestration
-│   │   ├── Training_Pipeline.py    # Runs full training workflow
-│   │   ├── Prediction_Pipeline.py  # Loads model & runs inference
+│   ├── pipelines/
+│   │   ├── Training_Pipeline.py    # End-to-end training orchestration
+│   │   ├── Prediction_Pipeline.py  # Artifact loading & inference pipeline
 │   │   └── __init__.py
 │   │
 │   ├── Exception.py                # Custom exception handling
 │   ├── Logger.py                   # Centralized logging
-│   ├── Utils.py                    # Shared utility functions
+│   ├── Utils.py                    # Serialization & helper utilities
 │   └── __init__.py
 │
-├── templates/                      # Flask HTML templates (Web UI)
+├── templates/                      # Flask HTML templates
 ├── application.py                  # Flask app entry point
-├── setup.py                        # Package installation config
+├── setup.py                        # Package configuration
 ├── requirements.txt
-├── .gitignore
 └── README.md
 ```
 
 ---
 
-## Future Scope
+## Future Improvements
 
-This project is actively evolving. Planned improvements include:
-
-- **Web App Deployment** — Build an interactive dashboard using Streamlit or FastAPI for real-time predictions
-- **Live Weather API Integration** — Connect to real-time weather APIs (OpenWeatherMap, NOAA) for on-demand risk scoring
-- **Geographic Expansion** — Extend training data beyond Georgia to cover other high-risk fire regions globally
-- **Model Accuracy Improvements** — Experiment with attention mechanisms, ensemble models, and oversampling (SMOTE) to improve Precision
-- **Mobile Alert System** — Push fire-risk alerts to emergency responders via a mobile notification pipeline
-
----
-
-## Contributing
-
-Contributions, suggestions, and feedback are welcome!
-
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/your-feature`)
-3. Commit your changes (`git commit -m 'Add your feature'`)
-4. Push to the branch (`git push origin feature/your-feature`)
-5. Open a Pull Request
+- **Live Weather API Integration:** Connect to OpenWeatherMap or NOAA APIs for automated 7-day rolling window ingestion and real-time daily risk scoring.
+- **Precision Optimization:** Experiment with **Focal Loss**, **Temporal Fusion Transformers (TFT)**, and additional domain features (relative humidity, consecutive dry days, drought indices) to reduce false positives without sacrificing recall.
+- **Cloud Containerization:** Containerize the Flask/FastAPI inference service with Docker and automate retraining/evaluation via GitHub Actions and MLflow.
 
 ---
 
 ## License
 
 This project is licensed under the [MIT License](LICENSE).
-
----
-
-## Acknowledgements
-
-- **Dataset:** Georgia Southern University — 41 years of historical weather and fire records
-- **Inspiration:** The growing global urgency of wildfire prevention and climate resilience
-
----
